@@ -49,11 +49,29 @@ class FeatureOnePromptTests(unittest.TestCase):
 
         prompt = visit_preparation.build_feature1_prompt("가상종합병원 A", "", [])
 
-        for section in ("방문 목표", "준비 자료", "예상 질문", "응대 방향", "기억할 내용"):
+        for section in (
+            "방문 목표",
+            "준비 자료",
+            "예상 질문",
+            "응대 방향",
+            "기억해야 할 고객 정보",
+        ):
             self.assertIn(section, prompt)
         self.assertIn("가족 구성", prompt)
         self.assertIn("추측하지", prompt)
         self.assertIn("공개 정보", prompt)
+
+    def test_missing_profile_details_are_added_after_ai_report_generation(self):
+        self.assertIsNotNone(visit_preparation, "의료진 정보 보완 기능이 아직 없습니다")
+
+        report = "### 📌 주요 방문 목표\n- 허가사항 자료 확인"
+        profile = {"의사 이름": "가상의사 A", "나이(추정)": "50대"}
+
+        completed = visit_preparation.preserve_known_profile_sections(report, profile)
+
+        self.assertIn("### 👤 기억해야 할 고객 정보", completed)
+        self.assertIn("#### 🧑‍⚕️ 의료진 이름\n가상의사 A", completed)
+        self.assertIn("#### 🎂 추정 나이\n50대", completed)
 
     def test_report_click_selects_once_and_opens_on_second_tap(self):
         self.assertIsNotNone(visit_preparation, "보고서 목록 동작 기능이 아직 없습니다")

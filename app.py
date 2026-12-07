@@ -33,6 +33,7 @@ from visit_preparation import (
     build_feature2_prompt,
     collected_doctor_profile,
     preserve_known_profile_sections,
+    remove_clinician_prefix_from_family,
     reports_for_institution,
     resolve_report_click,
 )
@@ -145,13 +146,15 @@ def run_feature(feature, *inputs):
         st.error("Solar 가 예상과 다른 응답을 돌려줬습니다. 잠시 뒤 다시 누릅니다.")
     except requests.RequestException as error:
         st.error(error_text(error))
+    except Exception:
+        st.error("기능 처리 중 예상하지 못한 오류가 발생했습니다. 잠시 뒤 다시 시도합니다.")
     return None
 
 
 load_dotenv(".env", override=True)  # 화면을 다시 그릴 때마다 .env 를 다시 읽습니다
 
 # 바꿀 자리: 화면 글(탭 제목, 제목, 설명, 입력 칸 이름, 버튼 글자, 안내 문장)
-st.set_page_config(page_title="제약영업 방문 준비")
+st.set_page_config(page_title="제약영업 설계도우미")
 st.markdown(
     """
     <style>
@@ -182,7 +185,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-st.title("제약영업 방문 준비 보고서")
+st.title("제약영업 설계도우미")
 st.write("병의원을 검색하고 상담 보고서를 관리해 다음 방문을 준비합니다.")
 if not os.getenv("UPSTAGE_API_KEY"):
     st.warning("API 키가 없습니다. " + KEY_HELP)
@@ -509,9 +512,38 @@ else:
     )
     if open_report:
         st.markdown('<div style="height: 1rem"></div>', unsafe_allow_html=True)
-        with st.container(border=True):
+        report_content = open_report["content"]
+        if open_report.get("report_type") == "방문 준비":
+            current_profile = collected_doctor_profile(
+                st.session_state["visit_reports"], selected_hospital_id
+            )
+            report_content = remove_clinician_prefix_from_family(
+                report_content, current_profile.get("의사 이름", "")
+            )
+        st.markdown(
+            """
+            <style>
+            .st-key-open_report_content h4 {
+                font-size: calc(1rem + 4px) !important;
+                line-height: 1.25 !important;
+                margin-top: 0.2rem !important;
+                margin-bottom: 0 !important;
+            }
+            .st-key-open_report_content h4 + p,
+            .st-key-open_report_content h4 + ul {
+                margin-top: 0 !important;
+            }
+            .st-key-open_report_content p {
+                margin-top: 0 !important;
+                margin-bottom: 0.1rem !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+        with st.container(key="open_report_content", border=True):
             st.markdown("### 보고서 내용")
-            st.markdown(open_report["content"])
+            st.markdown(report_content)
 
     edit_report = next(
         (

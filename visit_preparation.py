@@ -111,10 +111,6 @@ def preserve_known_profile_sections(report, profile):
         value = profile.get(field)
         if not value:
             continue
-        if field == "가족 구성" and "본인" not in value:
-            clinician = profile.get("의사 이름", "의료진 본인")
-            if clinician not in value:
-                value = f"{clinician} 포함, {value}"
         old_headings = {
             "의사 이름": "의사 이름",
             "나이(추정)": "나이(추정)",
@@ -141,6 +137,30 @@ def preserve_known_profile_sections(report, profile):
             point = memory_section.end()
             result = result[:point] + insertion + result[point:]
     return result
+
+
+def remove_clinician_prefix_from_family(report, clinician_name=""):
+    """저장된 보고서의 가족 구성에서 의료진 이름 포함 접두어만 화면 표시용으로 제거합니다."""
+    result = report or ""
+    family_section = re.compile(
+        r"(?ms)(^#{3,4}\s*(?:👥\s*)?가족 구성\s*\n)(.*?)(?=^#{3,4}\s|^##\s|\Z)"
+    )
+    match = family_section.search(result)
+    if not match:
+        return result
+
+    name_prefix = (
+        rf"{re.escape(clinician_name)}\s*(?:(?:원장|의료진)(?:님)?)?\s*포함\s*[,，:：]?\s*"
+        if clinician_name
+        else r"(?:원장(?:님)?|의료진(?: 본인)?)\s*포함\s*[,，:：]?\s*"
+    )
+    family_content = re.sub(
+        rf"(?m)^(\s*(?:[-*]\s*)?){name_prefix}",
+        r"\1",
+        match.group(2),
+        count=1,
+    )
+    return result[: match.start(2)] + family_content + result[match.end(2) :]
 
 
 def reports_for_institution(reports, institution):
@@ -227,11 +247,13 @@ def build_feature1_prompt(institution, public_info, reports, institution_key=Non
 - 이 의료기관의 정보와 보고서만 사용합니다. 다른 의료기관의 기록은 참고하지 않습니다.
 - 모든 이전 보고서를 검토하되, 가장 최근 보고서의 요청과 상황을 가장 크게 반영합니다.
 - 의료진 정보의 각 항목(의사 이름, 나이(추정), 가족 구성, 관심사·취미, 성격, 처방 성향, 특이사항, 주요 방문 목적)을 서로 독립적으로 확인합니다. 각 항목별로 가장 최근에 실제 값이 적힌 기록을 우선하며, 최신 일지에서 비어 있거나 '기록 없음'·'미입력' 등으로 적힌 경우 과거의 마지막 유효 입력값을 유지합니다. 한 항목의 누락을 이유로 다른 항목을 생략하지 않습니다.
-- 누적 정보에 값이 있는 항목은 기억해야 할 고객 정보에 모두 포함하고, 임의로 줄이거나 누락하지 않습니다. 가족 구성에는 기록으로 확인되는 경우 의료진 본인도 포함하되, 기록에 없는 가족 수나 관계는 추측하지 않습니다.
+- 누적 정보에 값이 있는 항목은 기억해야 할 고객 정보에 모두 포함하고, 임의로 줄이거나 누락하지 않습니다. 가족 구성에는 기록에 입력된 배우자·자녀 등 가족만 적고 의료진 이름을 앞에 덧붙이지 않습니다.
 - 공개 정보가 없거나 확인되지 않은 내용은 확인 불가라고 표시하고, 기관·의약품·논문 관련 사실을 만들어 내지 않습니다.
 - 모든 의료진 정보 항목은 이전 기록에 명시된 경우에만 적습니다. 기록에 없는 항목은 '기록 없음'이라고 쓰고 추측하지 않습니다.
 - 줄글과 서론을 쓰지 말고 핵심만 짧은 글머리표로 씁니다. 방문 목표는 실행할 항목만, 준비 자료는 자료의 구체적 주제와 요청 여부만 적습니다.
-- 과거 기록에서 실제 요청한 자료는 자료명 뒤에 '(요청)'을 붙입니다. 제품 자료는 어떤 제품의 어떤 주제(예: 허가사항 중 용법·용량, 상호작용, 안전성)인지 기록이나 확인된 공개 자료에 근거해 구체화합니다. 근거가 부족하면 내용을 지어내지 말고 '요청 세부 내용 확인'이라고 씁니다.
+- 준비 자료는 같은 약품명끼리 묶어 약품명을 하위 제목으로 한 번만 표시하고, 그 아래에 관련 자료를 나열합니다. 약품명이 다르면 별도 묶음으로 둡니다.
+- 과거 기록에서 실제 요청한 자료는 자료명 뒤에 '(이전 요청)'을 붙입니다. 제품 자료는 어떤 약의 어떤 주제(예: 허가사항 중 용법·용량, 상호작용, 안전성)인지 기록이나 확인된 공개 자료에 근거해 구체화합니다. 근거가 부족하면 내용을 지어내지 말고 '요청 세부 내용 확인'이라고 씁니다.
+- 약품의 성분 조합·구성 성분 설명은 준비 자료 목록에 쓰지 않습니다. 요청된 자료의 종류와 구체적인 주제만 간결하게 표시합니다.
 - 예상 질문과 응대 방향은 '질문 → 응대 핵심' 형식으로 한 줄씩 적고, 사실 설명은 제공된 근거에 한정합니다.
 - 의학적 방문 준비 내용과 의료진·고객 정보는 구분합니다. 네 개의 주요 제목은 같은 제목 단계로, 고객 정보의 항목은 한 단계 작은 제목으로 표시합니다.
 - 답변은 한국어로 작성하고, 각 항목을 아래 제목으로 나눕니다.
