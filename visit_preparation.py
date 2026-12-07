@@ -179,9 +179,9 @@ def resolve_report_click(
     last_clicked_at,
     clicked_id,
     now,
-    double_tap_seconds=2.0,
+    double_tap_seconds=10.0,
 ):
-    """첫 누름은 선택하고 제한 시간 안의 같은 항목 재누름은 상세 보기로 엽니다."""
+    """첫 누름은 선택하고 10초 안에 같은 항목을 다시 누르면 상세 보기로 엽니다."""
     is_second_tap = (
         last_clicked_id == clicked_id
         and last_clicked_at is not None

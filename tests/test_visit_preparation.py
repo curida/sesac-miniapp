@@ -93,7 +93,7 @@ class FeatureOnePromptTests(unittest.TestCase):
             last_clicked_id=first_tap["last_clicked_id"],
             last_clicked_at=first_tap["last_clicked_at"],
             clicked_id="report-a",
-            now=10.5,
+            now=15.0,
         )
         self.assertEqual(second_tap["open_id"], "report-a")
 
