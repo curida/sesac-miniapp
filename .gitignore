@@ -13,5 +13,8 @@ __pycache__/
 # Streamlit 비밀 값 파일(GitHub 에 올리지 않음)
 .streamlit/secrets.toml
 
+# 의료기관과 방문 보고서 로컬 자료(개인 정보 포함 가능)
+.local/
+
 # Playwright MCP 가 저장소 맨 위에 만드는 폴더
 .playwright-mcp/
