@@ -5,14 +5,13 @@ import importlib
 import os
 import time
 import uuid
-import xml.etree.ElementTree as ET
 from datetime import datetime
 
 import requests
 import streamlit as st
 from dotenv import load_dotenv
 
-from hospital_directory import search_hospitals
+from hospital_directory import HospitalDirectoryError, search_hospitals
 import report_storage
 
 report_storage = importlib.reload(report_storage)
@@ -254,8 +253,11 @@ if search_submitted:
         except requests.RequestException:
             st.error("병의원 검색 서비스에 연결하지 못했습니다. 잠시 뒤 다시 검색합니다.")
             st.session_state["hospital_search_results"] = []
-        except (ET.ParseError, ValueError):
-            st.error("병의원 검색 결과를 읽지 못했습니다. 검색 인증 정보와 이용 신청 상태를 확인합니다.")
+        except HospitalDirectoryError as error:
+            st.error(str(error))
+            st.session_state["hospital_search_results"] = []
+        except ValueError:
+            st.error("병의원 검색 결과를 읽지 못했습니다. HIRA 응답과 요청 조건을 확인합니다.")
             st.session_state["hospital_search_results"] = []
     else:
         st.session_state["hospital_search_results"] = [
