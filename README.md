@@ -25,17 +25,41 @@
 
 ### 주요 기능
 
-병의원을 검색하고 선택한 기관별 방문 일지와 방문 준비 보고서를 관리합니다.
+병의원을 HIRA 실시간 정보로 검색하고, 서비스가 응답하지 않을 때 공식 분기별 CSV로 이어서 검색합니다. 선택한 기관별 방문 일지와 방문 준비 보고서를 관리합니다.
 방문 준비 보고서는 공개 정보와 과거 기록을 분석해 목표, 준비 자료, 예상 질문과 의료진 참고 정보를 정리합니다.
 새 방문 일지에는 의료진 정보와 방문 목적·기록·제품 정보를 저장하고, 기존 보고서는 상세 확인·수정·삭제할 수 있습니다.
-기록은 로컬 파일에 보존되어 앱을 다시 실행해도 이어서 확인할 수 있습니다.
+Google Sheets 공용 저장소를 설정하면 localhost와 Streamlit Cloud에서 같은 기록을 읽고 쓸 수 있습니다. 설정하지 않으면 각 실행 환경의 로컬 파일에 보존됩니다.
+
+### 병의원 검색과 공용 저장소 설정
+
+HIRA 실시간 검색이 실패하면 앱은 공공데이터포털의 [전국 병의원·약국 현황 파일](https://www.data.go.kr/data/15051059/fileData.do)에서 병원정보 CSV를 받아 검색합니다. CSV는 분기별 자료라 최신 변경이 늦게 반영될 수 있습니다. 같은 기관은 HIRA와 CSV의 기관 식별값으로 연결합니다. 파일은 실행 중 24시간 캐시합니다.
+
+localhost와 배포 앱에서 같은 방문 자료를 쓰려면 다음과 같이 비공개 Google Sheets를 설정합니다.
+
+1. Google Sheets에 비공개 스프레드시트를 만들고 첫 번째 탭 이름을 `Records`로 지정합니다. 처음에는 빈 시트여도 됩니다.
+2. Google Cloud에서 서비스 계정을 만들고 Google Sheets API와 Google Drive API를 활성화합니다. 서비스 계정 이메일에 스프레드시트 편집 권한을 줍니다.
+3. 서비스 계정 자격 증명과 스프레드시트 주소를 localhost의 `.streamlit/secrets.toml`과 Streamlit Cloud의 앱 설정 → Secrets에 각각 입력합니다. 파일이나 키는 GitHub에 올리지 않습니다.
+
+```toml
+[connections.gsheets]
+spreadsheet = "스프레드시트 URL"
+type = "service_account"
+project_id = "서비스 계정 JSON의 project_id"
+private_key_id = "서비스 계정 JSON의 private_key_id"
+private_key = "서비스 계정 JSON의 private_key"
+client_email = "서비스 계정 JSON의 client_email"
+client_id = "서비스 계정 JSON의 client_id"
+token_uri = "https://oauth2.googleapis.com/token"
+```
+
+로컬 앱을 이 설정으로 처음 실행하면 기존 `.local/app_data.json`의 병의원과 방문 기록을 시트에 병합합니다. 같은 설정을 배포 앱에도 넣으면 양쪽에서 같은 자료가 보입니다. 시트는 비공개로 유지하고 [Streamlit의 Google Sheets 연결 안내](https://docs.streamlit.io/develop/tutorials/databases/private-gsheet)를 따릅니다.
 
 ### 시스템 구조
 
 ```mermaid
 flowchart LR
     U[사용자] --> UI[Streamlit 화면 app.py]
-    UI --> DIR[hospital_directory.py 병의원 검색]
+    UI --> DIR[hospital_directory.py HIRA 실시간·공식 CSV 검색]
     UI --> PREP[visit_preparation.py 프롬프트·기록 정리]
     UI --> F1[방문 준비 feature_1]
     UI --> F2[방문 일지 feature_2]
@@ -44,10 +68,11 @@ flowchart LR
     SOL --> API[Upstage Solar API]
     API --> SOL --> UI
     UI --> STORE[report_storage.py]
-    STORE --> JSON[.local/app_data.json]
+    STORE --> JSON[로컬 .local/app_data.json]
+    STORE --> SHEET[설정 시 비공개 Google Sheets]
 ```
 
-병의원 검색 결과는 `hospital_directory.py`가 HIRA 병원정보 API에서 가져옵니다. `app.py`가 입력값을 기능 함수에 전달하고, `visit_preparation.py`가 기관별 기록과 프롬프트를 준비합니다. `solar.py`의 `chat`이 Solar 응답을 돌려주면 화면에 표시하고, 보고서와 선택 기관은 `report_storage.py`를 통해 로컬 JSON 파일에 저장합니다.
+병의원 검색 결과는 `hospital_directory.py`가 HIRA 병원정보 API에서 가져오며, 실패하면 공식 CSV를 검색합니다. `app.py`가 입력값을 기능 함수에 전달하고, `visit_preparation.py`가 기관별 기록과 프롬프트를 준비합니다. `solar.py`의 `chat`이 Solar 응답을 돌려주면 화면에 표시하고, 보고서와 선택 기관은 `report_storage.py`를 통해 로컬 JSON 파일 또는 설정된 Google Sheets에 저장합니다.
 
 ### 핵심 AI 코드
 
@@ -157,3 +182,4 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | 병의원 검색의 연결 실패 원인을 화면에 구체적으로 표시 | `app.py`, `hospital_directory.py` | 연결 시간 초과·DNS/TLS 연결 실패·리다이렉트·HTTP 거부를 구분해 안내하고 로그에 예외 유형 체인을 추가해 일반 연결 실패 문구만 보이던 문제를 개선 |
 | 2026-12-08 | 미분류 HIRA 오류의 제공기관 상세 메시지 표시 | `hospital_directory.py` | 코드 99와 미분류 응답은 인증키·검색어를 가린 제공기관 원인 메시지를 화면에 함께 보여 서버 장애와 앱 설정 문제를 구분 |
 | 2026-12-08 | 실행 중인 앱에 병의원 검색 진단 코드 재적용 | `app.py` | 병의원 검색 모듈을 앱 시작 시 다시 불러 로컬 Streamlit 실행 중에도 최신 진단 메시지와 오류 분류가 반영되도록 수정 |
+| 2026-12-08 | HIRA 장애 시 CSV 검색과 로컬·배포 공용 저장소 연결 | `hospital_directory.py`, `app.py`, `report_storage.py`, `requirements.md`, `pyproject.toml`, `uv.lock` | 공식 병원 CSV 검색 대체 경로를 추가하고, Google Sheets를 설정하면 로컬 기존 기록을 병합해 Streamlit Cloud와 같은 병원·일지를 공유 |

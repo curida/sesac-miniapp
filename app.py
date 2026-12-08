@@ -14,17 +14,19 @@ from dotenv import load_dotenv
 import hospital_directory
 
 hospital_directory = importlib.reload(hospital_directory)
-from hospital_directory import HospitalDirectoryError, search_hospitals
+from hospital_directory import HospitalDirectoryError, search_hospitals_with_fallback
 import report_storage
 
 report_storage = importlib.reload(report_storage)
 from report_storage import (
+    SharedStorageError,
     delete_visit_report,
     load_app_data,
     migrate_missing_data,
     save_hospital,
     save_selected_hospital,
     save_visit_report,
+    using_google_sheets,
 )
 from solar import chat
 import visit_preparation
@@ -135,6 +137,16 @@ def error_text(error):
     return "Solar 에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 누릅니다."
 
 
+def persist_data(action, *values):
+    """저장 오류를 Streamlit의 일반 오류 화면 대신 한국어 안내로 표시합니다."""
+    try:
+        action(*values)
+        return True
+    except SharedStorageError as error:
+        st.error(str(error))
+        return False
+
+
 def run_feature(feature, *inputs):
     # 키를 확인하고 기능 함수를 호출합니다. 실패하면 한글 안내를 보이고 None 을 돌려줍니다
     # inputs 에는 기능 함수에 넘길 입력이 차례로 들어갑니다(예: run_feature(feature_1, text))
@@ -192,7 +204,15 @@ st.write("병의원을 검색하고 상담 보고서를 관리해 다음 방문�
 if not os.getenv("UPSTAGE_API_KEY"):
     st.warning("API 키가 없습니다. " + KEY_HELP)
 
-stored_data = load_app_data()
+try:
+    stored_data = load_app_data()
+except SharedStorageError as error:
+    st.error(str(error))
+    st.stop()
+if using_google_sheets():
+    st.caption("저장소: 비공개 Google Sheets 공용 저장소")
+else:
+    st.info("현재 저장소는 이 실행 환경의 로컬 파일입니다. localhost와 Streamlit Cloud 간 동기화에는 양쪽에 같은 Google Sheets 비밀 설정이 필요합니다.")
 st.session_state.setdefault("hospitals", stored_data["hospitals"])
 st.session_state.setdefault("visit_reports", stored_data["visit_reports"])
 for hospital_id, hospital in stored_data["hospitals"].items():
@@ -240,49 +260,44 @@ with st.container(border=True):
         hospital_query = st.text_input("병의원 이름 검색")
         search_submitted = st.form_submit_button("병의원 검색")
     if not os.getenv("HIRA_SERVICE_KEY"):
-        st.caption("HIRA_SERVICE_KEY 가 설정되지 않으면 현재 세션에 등록된 병의원에서 검색합니다.")
+        st.caption("실시간 검색 인증 정보가 없으면 HIRA 분기별 CSV 목록에서 검색합니다.")
 
 if search_submitted:
     query = hospital_query.strip()
     if not query:
         st.info("검색할 병의원 이름을 입력합니다.")
-    elif os.getenv("HIRA_SERVICE_KEY"):
+    else:
         try:
-            st.session_state["hospital_search_results"] = search_hospitals(
-                query, os.getenv("HIRA_SERVICE_KEY")
-            )
-            if not st.session_state["hospital_search_results"]:
-                st.info("검색 결과가 없습니다.")
-        except requests.RequestException as error:
-            response = getattr(error, "response", None)
-            status_code = getattr(response, "status_code", None)
-            if status_code:
-                st.error(
-                    f"병의원 검색 요청이 HTTP {status_code}로 실패했습니다. "
-                    "제공기관 상태와 Streamlit Cloud 로그의 같은 시각 기록을 확인합니다."
+            with st.spinner("병의원 정보를 조회하고 있습니다. CSV 첫 검색은 파일을 내려받아 잠시 더 걸릴 수 있습니다."):
+                search_results, search_source = search_hospitals_with_fallback(
+                    query, os.getenv("HIRA_SERVICE_KEY")
                 )
+            found_ids = {hospital["id"] for hospital in search_results}
+            for hospital in st.session_state["hospitals"].values():
+                if query.casefold() in hospital["name"].casefold() and hospital["id"] not in found_ids:
+                    search_results.append(hospital)
+                    found_ids.add(hospital["id"])
+            st.session_state["hospital_search_results"] = search_results
+            if "오류:" in search_source:
+                st.warning(search_source)
             else:
-                st.error(
-                    f"병의원 검색 연결이 실패했습니다 ({type(error).__name__}). "
-                    "배포 서버의 DNS·TLS·외부 통신 상태를 확인하고, Streamlit Cloud Logs에서 "
-                    "같은 시각의 HIRA_API_ERROR 기록을 확인합니다."
-                )
-            st.session_state["hospital_search_results"] = []
+                st.caption(search_source)
+            if not search_results:
+                st.info("검색 결과가 없습니다.")
         except HospitalDirectoryError as error:
-            st.error(str(error))
-            st.session_state["hospital_search_results"] = []
+            manual_results = [
+                hospital
+                for hospital in st.session_state["hospitals"].values()
+                if query.casefold() in hospital["name"].casefold()
+            ]
+            st.session_state["hospital_search_results"] = manual_results
+            if manual_results:
+                st.warning(f"HIRA 및 CSV 검색이 실패했습니다: {error} 저장된 병의원 목록을 대신 표시합니다.")
+            else:
+                st.error(str(error))
         except ValueError:
             st.error("병의원 검색 결과를 읽지 못했습니다. HIRA 응답과 요청 조건을 확인합니다.")
             st.session_state["hospital_search_results"] = []
-    else:
-        st.session_state["hospital_search_results"] = [
-            hospital
-            for hospital in st.session_state["hospitals"].values()
-            if query.casefold() in hospital["name"].casefold()
-        ]
-        st.info("HIRA_SERVICE_KEY 가 없어 현재 등록된 병의원 목록에서 검색했습니다.")
-        if not st.session_state["hospital_search_results"]:
-            st.info("검색 결과가 없습니다. 병의원을 직접 등록하거나 HIRA 검색 인증 정보를 설정합니다.")
 
 with st.expander("병의원 직접 등록"):
     with st.form("manual_hospital_form"):
@@ -313,7 +328,7 @@ if manual_submitted:
         }
         st.session_state["hospitals"][hospital_id] = hospital
         st.session_state["hospital_search_results"] = [hospital]
-        save_hospital(hospital)
+        persist_data(save_hospital, hospital)
         st.success("병의원을 등록했습니다. 아래 이름 버튼을 눌러 선택합니다.")
 
 search_results = st.session_state["hospital_search_results"]
@@ -350,8 +365,8 @@ if search_results:
                         st.session_state["edit_report_id"] = None
                         selected_hospital_id = hospital["id"]
                         selected_hospital = hospital
-                        save_hospital(hospital)
-                        save_selected_hospital(hospital["id"])
+                        if persist_data(save_hospital, hospital):
+                            persist_data(save_selected_hospital, hospital["id"])
                 with columns[1]:
                     if hospital.get("address"):
                         st.caption(hospital["address"])
@@ -414,8 +429,8 @@ else:
                     st.session_state["selected_report_id"] = report_id
                     st.session_state["open_report_id"] = None
                     st.session_state["saved_report_notice"] = "방문 준비 보고서를 목록에 저장했습니다."
-                    save_visit_report(st.session_state["visit_reports"][-1])
-                    st.rerun()
+                    if persist_data(save_visit_report, st.session_state["visit_reports"][-1]):
+                        st.rerun()
 
     toolbar = st.columns([1, 2, 2, 1])
     with toolbar[1]:
@@ -437,8 +452,8 @@ else:
                 st.session_state["open_report_id"] = None
                 st.session_state["edit_report_id"] = None
                 st.session_state["saved_report_notice"] = "보고서를 삭제했습니다."
-                delete_visit_report(selected_id)
-                st.rerun()
+                if persist_data(delete_visit_report, selected_id):
+                    st.rerun()
             else:
                 st.info("먼저 목록에서 삭제할 보고서를 누릅니다.")
     hospital_reports = reports_for_institution(
@@ -460,7 +475,7 @@ else:
 
     if report_view == "방문 일지":
         with st.container(border=True):
-            st.caption("방문 일지와 방문 준비 보고서는 로컬 기기에 저장되어 앱을 다시 열어도 유지됩니다.")
+            st.caption("방문 일지와 방문 준비 보고서는 선택한 저장소에 보관됩니다. Google Sheets를 설정하면 localhost와 배포 앱이 같은 자료를 사용합니다.")
             if st.button("새로운 방문 일지 작성", key="write_new_report", use_container_width=True):
                 st.session_state["writer_hospital_id"] = selected_hospital_id
 
@@ -609,8 +624,8 @@ else:
                     edit_report["visit_purpose"] = edited_purpose.strip() or "방문 목적 미입력"
                     st.session_state["edit_report_id"] = None
                     st.session_state["saved_report_notice"] = "보고서를 수정했습니다."
-                    save_visit_report(edit_report)
-                    st.rerun()
+                    if persist_data(save_visit_report, edit_report):
+                        st.rerun()
 
     writer_open = st.session_state["writer_hospital_id"] == selected_hospital_id
     if writer_open:
@@ -718,8 +733,8 @@ else:
                     st.session_state["open_report_id"] = None
                     st.session_state["writer_hospital_id"] = None
                     st.session_state["saved_report_notice"] = "방문 일지를 저장했습니다. 목록에서 날짜·시간·목적을 눌러 내용을 확인할 수 있습니다."
-                    save_visit_report(st.session_state["visit_reports"][-1])
-                    st.rerun()
+                    if persist_data(save_visit_report, st.session_state["visit_reports"][-1]):
+                        st.rerun()
 
 if st.session_state.get("saved_report_notice"):
     st.success(st.session_state.pop("saved_report_notice"))

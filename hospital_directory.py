@@ -3,11 +3,19 @@
 import json
 import logging
 import re
+import csv
+import io
+import streamlit as st
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 SEARCH_URL = "https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList"
+DATA_PORTAL_BASE_URL = "https://www.data.go.kr"
+HOSPITAL_FILEDATA_URL = f"{DATA_PORTAL_BASE_URL}/data/15051059/fileData.do"
+HOSPITAL_FILEDATA_ID = "15051059"
+HOSPITAL_FILEDATA_DETAIL_ID = "uddi:e1fd9796-73e3-417a-80ff-c082d9fa080f"
 LOGGER = logging.getLogger("hospital_directory")
 
 
@@ -99,12 +107,12 @@ def _clean_provider_message(message, service_key=None, search_query=None):
 
 def _log_error(*, result_code="", auth_code="", reason_code="", http_status=None,
                provider_message="", service_key=None, search_query=None, error_type="",
-               error_detail=""):
+               error_detail="", event="hira_hospital_search_error", endpoint=None):
     """운영 로그에는 진단 메타데이터만 남기고 검색어·응답 원문·키는 기록하지 않습니다."""
     record = {
-        "event": "hira_hospital_search_error",
+        "event": event,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "endpoint": urlsplit(SEARCH_URL).path,
+        "endpoint": endpoint or urlsplit(SEARCH_URL).path,
         "http_status": http_status,
         "result_code": str(result_code or "")[:40],
         "auth_code": str(auth_code or "")[:80],
@@ -278,3 +286,158 @@ def parse_hospital_results(xml_content, *, service_key=None, search_query=None, 
         hospital_id = (item.findtext("ykiho") or "").strip() or f"{name}|{address}"
         hospitals.append({"id": hospital_id, "name": name, "address": address})
     return hospitals
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _download_hospital_directory_csv():
+    """공공데이터포털의 최신 HIRA 파일데이터에서 병원 목록만 읽습니다."""
+    import requests
+
+    session = requests.Session()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; HIRA-hospital-search/1.0)",
+        "Referer": HOSPITAL_FILEDATA_URL,
+    }
+    try:
+        metadata_response = session.post(
+            urljoin(DATA_PORTAL_BASE_URL, "/tcs/dss/selectFileDataDownload.do"),
+            data={
+                "publicDataDetailPk": HOSPITAL_FILEDATA_DETAIL_ID,
+                "publicDataPk": HOSPITAL_FILEDATA_ID,
+                "atchFileId": "",
+                "fileDetailSn": "1",
+                "publicDataTyCode": "PR0051",
+            },
+            headers=headers,
+            timeout=(10, 30),
+        )
+        metadata_response.raise_for_status()
+        metadata = metadata_response.json()
+        file_id = metadata.get("atchFileId")
+        file_info = metadata.get("dataSetFileDetailInfo") or {}
+        file_number = str(metadata.get("fileDetailSn") or file_info.get("fileDetailSn") or "1")
+        file_name = str(file_info.get("dataNm") or "")
+        if metadata.get("status") is not True or not file_id:
+            raise ValueError("공공데이터포털에서 최신 병원 CSV 정보를 받지 못했습니다.")
+
+        limit_response = session.post(
+            urljoin(DATA_PORTAL_BASE_URL, "/cmm/cmm/check-limit.json"),
+            data={"atchFileId": file_id, "fileDetailSn": file_number},
+            headers=headers,
+            timeout=(10, 20),
+        )
+        limit_response.raise_for_status()
+        limit_status = limit_response.json()
+        if limit_status.get("needCaptcha"):
+            raise ValueError("공공데이터포털이 다운로드 확인 절차를 요청했습니다.")
+
+        file_response = session.get(
+            urljoin(DATA_PORTAL_BASE_URL, "/cmm/cmm/fileDownload.do"),
+            params={
+                "atchFileId": file_id,
+                "fileDetailSn": file_number,
+                "dataNm": file_name,
+            },
+            headers=headers,
+            timeout=(10, 120),
+        )
+        file_response.raise_for_status()
+        if not file_response.content.startswith(b"PK\x03\x04"):
+            raise ValueError("포털 다운로드 응답이 ZIP 파일이 아닙니다.")
+
+        with zipfile.ZipFile(io.BytesIO(file_response.content)) as archive:
+            hospital_csv = next(
+                (
+                    entry
+                    for entry in archive.infolist()
+                    if "병원정보서비스" in entry.filename and entry.filename.casefold().endswith(".csv")
+                ),
+                None,
+            )
+            if hospital_csv is None:
+                raise ValueError("다운로드 파일에 병원정보 CSV가 없습니다.")
+
+            hospitals = []
+            with archive.open(hospital_csv) as binary_file:
+                text_file = io.TextIOWrapper(binary_file, encoding="cp949", newline="")
+                reader = csv.DictReader(text_file)
+                required_columns = {"암호화요양기호", "요양기관명", "주소"}
+                if not reader.fieldnames or not required_columns.issubset(reader.fieldnames):
+                    raise ValueError("병원정보 CSV의 열 구성이 예상과 다릅니다.")
+                for row in reader:
+                    name = (row.get("요양기관명") or "").strip()
+                    if not name:
+                        continue
+                    address = (row.get("주소") or "").strip()
+                    hospital_id = (row.get("암호화요양기호") or "").strip() or f"{name}|{address}"
+                    hospitals.append({"id": hospital_id, "name": name, "address": address})
+        if not hospitals:
+            raise ValueError("병원정보 CSV에서 검색 가능한 병원 목록이 비어 있습니다.")
+        date_match = re.search(r"(20\d{2})[.\-/ ]?(\d{1,2})", file_name)
+        data_date = (
+            f"{date_match.group(1)}년 {int(date_match.group(2))}월 기준"
+            if date_match
+            else "포털 최신 등록 자료 기준"
+        )
+        return tuple(hospitals), data_date
+    except requests.RequestException as error:
+        _log_error(
+            event="hira_csv_fallback_download_error",
+            endpoint="/tcs/dss/selectFileDataDownload.do",
+            error_type=type(error).__name__,
+            error_detail=_exception_type_chain(error),
+        )
+        raise HospitalDirectoryError(
+            f"공공데이터포털의 병원 CSV 파일을 내려받지 못했습니다 ({type(error).__name__})."
+        ) from error
+    except (ValueError, KeyError, json.JSONDecodeError, zipfile.BadZipFile) as error:
+        _log_error(
+            event="hira_csv_fallback_download_error",
+            endpoint="/cmm/cmm/fileDownload.do",
+            error_type=type(error).__name__,
+            error_detail=str(error),
+        )
+        raise HospitalDirectoryError(str(error)) from error
+    finally:
+        session.close()
+
+
+def search_hospitals_csv(query):
+    """공식 분기별 CSV로 병의원을 검색하고 기준일과 함께 돌려줍니다."""
+    hospitals, data_date = _download_hospital_directory_csv()
+    normalized_query = query.strip().casefold()
+    results = [
+        hospital.copy()
+        for hospital in hospitals
+        if normalized_query in hospital["name"].casefold()
+    ][:20]
+    return results, data_date
+
+
+def search_hospitals_with_fallback(query, service_key=None):
+    """실시간 검색을 우선하고, 실패하면 공식 분기별 CSV로 전환합니다."""
+    import requests
+
+    primary_error = None
+    if service_key:
+        try:
+            return search_hospitals(query, service_key), "HIRA 실시간 검색"
+        except (HospitalDirectoryError, requests.RequestException) as error:
+            primary_error = error
+    try:
+        results, data_date = search_hospitals_csv(query)
+        if primary_error:
+            source = (
+                f"HIRA 실시간 검색 오류: {primary_error} · "
+                f"CSV 대체 검색 사용 ({data_date})"
+            )
+        else:
+            source = f"CSV 대체 검색 ({data_date})"
+        return results, source
+    except HospitalDirectoryError as csv_error:
+        if primary_error:
+            raise HospitalDirectoryError(
+                f"실시간 검색과 CSV 대체 검색이 모두 실패했습니다. "
+                f"실시간 오류: {primary_error} CSV 오류: {csv_error}"
+            ) from csv_error
+        raise
