@@ -25,15 +25,62 @@
 
 ### 주요 기능
 
-(이 앱으로 무엇을 할 수 있는지 핵심 기능 2개를 중심으로 3~5줄)
+병의원을 검색하고 선택한 기관별 방문 일지와 방문 준비 보고서를 관리합니다.
+방문 준비 보고서는 공개 정보와 과거 기록을 분석해 목표, 준비 자료, 예상 질문과 의료진 참고 정보를 정리합니다.
+새 방문 일지에는 의료진 정보와 방문 목적·기록·제품 정보를 저장하고, 기존 보고서는 상세 확인·수정·삭제할 수 있습니다.
+기록은 로컬 파일에 보존되어 앱을 다시 실행해도 이어서 확인할 수 있습니다.
 
 ### 시스템 구조
 
-(어떤 파일이 있고 각 파일이 무슨 일을 하는지 적습니다. 화면에 넣은 글이 어디를 거쳐 Solar 에 가고, 답이 어떻게 화면에 돌아오는지도 적습니다. 이미지 생성 AI 로 그린 시스템 구조 그림을 함께 넣어도 좋습니다.)
+```mermaid
+flowchart LR
+    U[사용자] --> UI[Streamlit 화면 app.py]
+    UI --> DIR[hospital_directory.py 병의원 검색]
+    UI --> PREP[visit_preparation.py 프롬프트·기록 정리]
+    UI --> F1[방문 준비 feature_1]
+    UI --> F2[방문 일지 feature_2]
+    F1 --> SOL[solar.py chat 함수]
+    F2 --> SOL
+    SOL --> API[Upstage Solar API]
+    API --> SOL --> UI
+    UI --> STORE[report_storage.py]
+    STORE --> JSON[.local/app_data.json]
+```
+
+병의원 검색 결과는 `hospital_directory.py`가 HIRA 병원정보 API에서 가져옵니다. `app.py`가 입력값을 기능 함수에 전달하고, `visit_preparation.py`가 기관별 기록과 프롬프트를 준비합니다. `solar.py`의 `chat`이 Solar 응답을 돌려주면 화면에 표시하고, 보고서와 선택 기관은 `report_storage.py`를 통해 로컬 JSON 파일에 저장합니다.
 
 ### 핵심 AI 코드
 
-(이 서비스의 핵심 AI 코드를 골라 붙이고 설명합니다. 시스템 프롬프트에 적은 역할과 규칙, Solar 에 무엇을 보내고 받은 답을 어떻게 쓰는지 적습니다)
+방문 준비 기능의 시스템 프롬프트는 최근 기록과 제공된 근거를 우선하고, 기록에 없는 의료진 정보나 의학적 사실을 만들지 않도록 제한합니다.
+
+```python
+SYSTEM_PROMPT = (
+    "너는 제약 영업사원의 의료기관 방문 준비를 돕는다. "
+    "입력된 공개 정보와 선택한 의료기관의 이전 보고서만 근거로 사용한다. "
+    "가장 최근 기록을 가장 크게 반영하고, 기록에 없는 사실이나 개인 정보를 추측하지 않는다. "
+    "의료진 참고 정보는 항목별로 최신 유효 기재값을 사용하며, 값이 있는 항목은 생략하지 않는다. "
+    "방문 준비 내용은 짧은 글머리표로 쓰고, 고객 정보와 의학적 준비 내용은 별도 구역으로 구분한다. "
+    "공개 정보가 없으면 확인할 수 없다고 밝히며, 요청된 한국어 제목을 모두 포함해 작성한다. "
+    "의약품의 효능·안전성·허가사항은 입력된 자료만 근거로 작성한다."
+)
+
+def feature_1(institution, public_info, reports, institution_key):
+    user_prompt = build_feature1_prompt(
+        institution, public_info, reports, institution_key=institution_key
+    )
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+    result = chat(messages, model=MODEL, temperature=TEMPERATURE, max_tokens=MAX_TOKENS)
+    report = result["choices"][0]["message"]["content"]
+    doctor_profile = collected_doctor_profile(
+        reports, institution_key or institution
+    )
+    return preserve_known_profile_sections(report, doctor_profile)
+```
+
+`feature_1`은 병원 공개 정보와 해당 기관의 과거 일지를 `build_feature1_prompt`로 묶어 Solar에 보냅니다. 응답을 받은 뒤 저장된 의료진 정보를 항목별로 보완해 결과를 화면과 방문 준비 보고서 목록에 전달합니다. 방문 일지 초안은 `feature_2`와 별도의 시스템 프롬프트를 사용합니다.
 
 ### 테스트 결과
 
@@ -68,7 +115,7 @@
 - [v] 테스트 입력 4개의 결과를 "테스트 결과"에 적었습니다
 - [v] 요구사항 체크리스트로 자가 채점해 몇 개 중 몇 개가 예인지와 안 된 항목을 적었습니다
 - [v] AI 코드 리뷰의 지적 하나 이상을 반영하고 "AI 코드 리뷰로 고친 점"에 적었습니다
-- [ ] 주요 기능, 시스템 구조, 핵심 AI 코드를 적었습니다
+- [v] 주요 기능, 시스템 구조, 핵심 AI 코드를 적었습니다
 - [v] 아래 "프롬프트와 수정 이력" 표에 기록이 쌓였습니다
 - [v] 저장소에 API 키가 없습니다
 
@@ -103,3 +150,4 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | AI 보고서 후처리 오류 안내 보강 | `app.py`, `tests/test_visit_preparation.py` | Solar 응답 후 의료진 정보 보완도 기능 호출 오류 처리 범위에서 안내하고 누락 정보 복원 회귀 검증 추가 |
 | 2026-12-08 | 테스트 중 상세 열기 지연 개선 | `visit_preparation.py`, `tests/test_visit_preparation.py` | Streamlit 재실행이 늦어도 같은 목록을 두 번 눌러 상세 내용을 열도록 허용 시간을 10초로 조정 |
 | 2026-12-08 | 테스트 입력 4건 실행과 요구사항 자가 채점 | `visit_preparation.py`, `tests/test_visit_preparation.py` | 네 가지 시나리오의 앱 확인 결과와 체크리스트 10개 판정을 기록하고, 브라우저 재실행이 느린 경우에도 두 번 눌러 상세 보기가 동작하도록 보완 |
+| 2026-12-08 | Solar 자동 판정 스크립트와 제출용 README 설명 추가 | `README.md`, `test_app.py`, `test_log.md` | 앱 기능 함수의 테스트 입력 3건과 Solar 판정 근거를 실행 시각별로 누적하고, 주요 기능·시스템 구조·핵심 AI 코드 설명을 작성 |
