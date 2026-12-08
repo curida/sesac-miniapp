@@ -44,6 +44,15 @@ class HospitalDirectoryTests(unittest.TestCase):
         ):
             hospital_directory.parse_hospital_results(b"not xml")
 
+    def test_unmapped_hira_result_code_is_shown_without_response_body(self):
+        xml = b"""<response><header><resultCode>77</resultCode>
+        <resultMsg>service error</resultMsg></header></response>"""
+
+        with self.assertRaisesRegex(
+            hospital_directory.HospitalDirectoryError, "응답 코드 77"
+        ):
+            hospital_directory.parse_hospital_results(xml)
+
 
 if __name__ == "__main__":
     unittest.main()

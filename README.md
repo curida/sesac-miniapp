@@ -152,3 +152,4 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | 테스트 입력 4건 실행과 요구사항 자가 채점 | `visit_preparation.py`, `tests/test_visit_preparation.py` | 네 가지 시나리오의 앱 확인 결과와 체크리스트 10개 판정을 기록하고, 브라우저 재실행이 느린 경우에도 두 번 눌러 상세 보기가 동작하도록 보완 |
 | 2026-12-08 | Solar 자동 판정 스크립트와 제출용 README 설명 추가 | `README.md`, `test_app.py`, `test_log.md` | 앱 기능 함수의 테스트 입력 3건과 Solar 판정 근거를 실행 시각별로 누적하고, 주요 기능·시스템 구조·핵심 AI 코드 설명을 작성 |
 | 2026-12-08 | HIRA 검색 인증 형식 보정과 오류 안내 구체화 | `app.py`, `hospital_directory.py`, `tests/test_hospital_directory.py` | URL 인코딩 인증키를 요청 전에 정규화하고 HIRA 인증·이용 오류를 안전하고 실행 가능한 안내로 표시하며, 가짜 응답으로 파서와 키 전달 회귀 검증 추가 |
+| 2026-12-08 | HIRA 미분류 응답 코드 진단 표시 | `hospital_directory.py`, `tests/test_hospital_directory.py` | 응답 본문이나 키는 노출하지 않고 미분류 HIRA 오류 코드만 화면에 표시해 권한·신청 상태 원인을 좁히도록 보완 |

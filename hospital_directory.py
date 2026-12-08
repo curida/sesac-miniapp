@@ -52,7 +52,10 @@ def _service_error(root):
         message = AUTH_ERROR_MESSAGES.get(auth_code)
         if message:
             return message
-        return "병원정보서비스 인증에 실패했습니다. 활용신청 상태와 인증키 설정을 확인합니다."
+        return (
+            f"병원정보서비스 인증 오류({auth_code})입니다. "
+            "해당 API의 활용신청 상태와 인증키 설정을 확인합니다."
+        )
 
     if result_code in {"00", "0", ""}:
         return None
@@ -78,6 +81,11 @@ def _service_error(root):
         return "병원정보서비스 연결이 지연되었습니다. 잠시 뒤 다시 검색합니다."
     if result_code == "01":
         return "병원정보서비스 내부 오류가 발생했습니다. 잠시 뒤 다시 검색합니다."
+    if result_code:
+        return (
+            f"병원정보서비스가 요청을 처리하지 못했습니다 (응답 코드 {result_code}). "
+            "공공데이터포털의 오류 코드와 활용신청 상태를 확인합니다."
+        )
     return "병원정보서비스가 검색 요청을 처리하지 못했습니다. 요청 조건을 확인합니다."
 
 
