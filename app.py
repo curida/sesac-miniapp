@@ -1,7 +1,6 @@
 # 미니 앱: Streamlit 화면 하나에 Solar 호출을 이은 앱입니다.
 # 실행: uv run streamlit run app.py
 # "바꿀 자리" 주석 세 곳을 내 주제에 맞게 바꿉니다.
-import importlib
 import os
 import time
 import uuid
@@ -11,13 +10,8 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
-import hospital_directory
-
-hospital_directory = importlib.reload(hospital_directory)
 from hospital_directory import HospitalDirectoryError, search_hospitals_with_fallback
-import report_storage
 
-report_storage = importlib.reload(report_storage)
 from report_storage import (
     SharedStorageError,
     delete_visit_report,
@@ -29,9 +23,7 @@ from report_storage import (
     using_google_sheets,
 )
 from solar import chat
-import visit_preparation
 
-visit_preparation = importlib.reload(visit_preparation)
 from visit_preparation import (
     build_feature1_prompt,
     build_feature2_prompt,

@@ -183,3 +183,4 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | 미분류 HIRA 오류의 제공기관 상세 메시지 표시 | `hospital_directory.py` | 코드 99와 미분류 응답은 인증키·검색어를 가린 제공기관 원인 메시지를 화면에 함께 보여 서버 장애와 앱 설정 문제를 구분 |
 | 2026-12-08 | 실행 중인 앱에 병의원 검색 진단 코드 재적용 | `app.py` | 병의원 검색 모듈을 앱 시작 시 다시 불러 로컬 Streamlit 실행 중에도 최신 진단 메시지와 오류 분류가 반영되도록 수정 |
 | 2026-12-08 | HIRA 장애 시 CSV 검색과 로컬·배포 공용 저장소 연결 | `hospital_directory.py`, `app.py`, `report_storage.py`, `requirements.md`, `pyproject.toml`, `uv.lock` | 공식 병원 CSV 검색 대체 경로를 추가하고, Google Sheets를 설정하면 로컬 기존 기록을 병합해 Streamlit Cloud와 같은 병원·일지를 공유 |
+| 2026-12-08 | 배포 환경의 모듈 재로딩 ImportError 수정 | `app.py` | Streamlit 시작 시 `importlib.reload`를 호출하지 않고 Python의 일반 모듈 import를 사용하도록 바꿔 배포 시 ImportError를 제거 |
