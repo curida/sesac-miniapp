@@ -11,6 +11,9 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
+import hospital_directory
+
+hospital_directory = importlib.reload(hospital_directory)
 from hospital_directory import HospitalDirectoryError, search_hospitals
 import report_storage
 

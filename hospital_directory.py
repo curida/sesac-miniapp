@@ -179,6 +179,10 @@ def _service_error(root, *, service_key=None, search_query=None, http_status=Non
         message = ERROR_MESSAGES.get(code)
         if message is None:
             message = f"병원정보서비스가 요청을 처리하지 못했습니다 (응답 코드 {result_code}). 공공데이터포털 제공기관 오류 코드와 진단 로그를 확인합니다."
+        if code == "99" or code not in ERROR_MESSAGES:
+            provider_detail = _clean_provider_message(result_message, service_key, search_query)
+            if provider_detail:
+                message = f"{message} 제공기관 응답: {provider_detail}"
 
     _log_error(
         result_code=result_code or code,
