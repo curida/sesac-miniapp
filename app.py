@@ -250,8 +250,20 @@ if search_submitted:
             )
             if not st.session_state["hospital_search_results"]:
                 st.info("검색 결과가 없습니다.")
-        except requests.RequestException:
-            st.error("병의원 검색 서비스에 연결하지 못했습니다. 잠시 뒤 다시 검색합니다.")
+        except requests.RequestException as error:
+            response = getattr(error, "response", None)
+            status_code = getattr(response, "status_code", None)
+            if status_code:
+                st.error(
+                    f"병의원 검색 요청이 HTTP {status_code}로 실패했습니다. "
+                    "제공기관 상태와 Streamlit Cloud 로그의 같은 시각 기록을 확인합니다."
+                )
+            else:
+                st.error(
+                    f"병의원 검색 연결이 실패했습니다 ({type(error).__name__}). "
+                    "배포 서버의 DNS·TLS·외부 통신 상태를 확인하고, Streamlit Cloud Logs에서 "
+                    "같은 시각의 HIRA_API_ERROR 기록을 확인합니다."
+                )
             st.session_state["hospital_search_results"] = []
         except HospitalDirectoryError as error:
             st.error(str(error))

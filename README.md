@@ -154,3 +154,4 @@ Codex 가 파일을 바꿀 때마다 아래 표에 한 줄씩 더합니다(AGENT
 | 2026-12-08 | HIRA 검색 인증 형식 보정과 오류 안내 구체화 | `app.py`, `hospital_directory.py`, `tests/test_hospital_directory.py` | URL 인코딩 인증키를 요청 전에 정규화하고 HIRA 인증·이용 오류를 안전하고 실행 가능한 안내로 표시하며, 가짜 응답으로 파서와 키 전달 회귀 검증 추가 |
 | 2026-12-08 | HIRA 미분류 응답 코드 진단 표시 | `hospital_directory.py`, `tests/test_hospital_directory.py` | 응답 본문이나 키는 노출하지 않고 미분류 HIRA 오류 코드만 화면에 표시해 권한·신청 상태 원인을 좁히도록 보완 |
 | 2026-12-08 | 공공데이터포털 오류 코드별 처리와 안전한 진단 로그 추가 | `hospital_directory.py` | 공통 오류 코드와 병원정보서비스 인증 오류를 코드별 안내로 분류하고 UTC 시각·응답 코드·HTTP 상태를 기록하되 API 키·검색어·요청 주소는 로그에서 제외 |
+| 2026-12-08 | 병의원 검색의 연결 실패 원인을 화면에 구체적으로 표시 | `app.py`, `hospital_directory.py` | 연결 시간 초과·DNS/TLS 연결 실패·리다이렉트·HTTP 거부를 구분해 안내하고 로그에 예외 유형 체인을 추가해 일반 연결 실패 문구만 보이던 문제를 개선 |

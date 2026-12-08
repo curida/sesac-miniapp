@@ -98,7 +98,8 @@ def _clean_provider_message(message, service_key=None, search_query=None):
 
 
 def _log_error(*, result_code="", auth_code="", reason_code="", http_status=None,
-               provider_message="", service_key=None, search_query=None, error_type=""):
+               provider_message="", service_key=None, search_query=None, error_type="",
+               error_detail=""):
     """운영 로그에는 진단 메타데이터만 남기고 검색어·응답 원문·키는 기록하지 않습니다."""
     record = {
         "event": "hira_hospital_search_error",
@@ -110,8 +111,36 @@ def _log_error(*, result_code="", auth_code="", reason_code="", http_status=None
         "reason_code": str(reason_code or "")[:40],
         "provider_message": _clean_provider_message(provider_message, service_key, search_query),
         "error_type": str(error_type or "")[:100],
+        "error_detail": str(error_detail or "")[:160],
     }
     LOGGER.error("HIRA_API_ERROR %s", json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+
+
+def _exception_type_chain(error):
+    """예외 체인에서 클래스명만 추려 연결/DNS/TLS 계층 진단에 사용합니다."""
+    names = []
+    current = error
+    seen = set()
+    while current is not None and id(current) not in seen and len(names) < 5:
+        seen.add(id(current))
+        names.append(type(current).__name__)
+        reason = getattr(current, "reason", None)
+        if reason is not None and not isinstance(reason, str):
+            names.append(type(reason).__name__)
+        current = current.__cause__ or current.__context__
+    return " > ".join(dict.fromkeys(names))
+
+
+def _request_failure_message(error):
+    """예외 원문(URL에 키가 들어갈 수 있음)을 숨기고 실패 단계를 구분합니다."""
+    error_name = type(error).__name__
+    if error_name in {"ConnectTimeout", "ReadTimeout", "Timeout"}:
+        return f"병원정보서비스 응답 시간이 초과되었습니다 ({error_name}). 배포 서버와 제공기관의 응답 상태를 확인합니다."
+    if error_name == "TooManyRedirects":
+        return "병원정보서비스 연결이 리다이렉트 한도를 초과했습니다 (TooManyRedirects). 서비스 주소와 제공기관 상태를 확인합니다."
+    if error_name == "ConnectionError":
+        return "배포 서버에서 병원정보서비스 연결을 수립하지 못했습니다 (ConnectionError). DNS·TLS·외부 통신 또는 제공기관 상태를 확인합니다."
+    return f"병원정보서비스 요청을 완료하지 못했습니다 ({error_name}). 배포 서버의 네트워크와 제공기관 상태를 확인합니다."
 
 
 def _service_error(root, *, service_key=None, search_query=None, http_status=None):
@@ -190,8 +219,10 @@ def search_hospitals(query, service_key):
             timeout=15,
         )
     except requests.RequestException as error:
-        _log_error(service_key=normalized_key, error_type=type(error).__name__)
-        raise
+        detail = _exception_type_chain(error)
+        _log_error(service_key=normalized_key, search_query=query,
+                   error_type=type(error).__name__, error_detail=detail)
+        raise HospitalDirectoryError(_request_failure_message(error)) from error
 
     try:
         response.raise_for_status()
@@ -199,11 +230,18 @@ def search_hospitals(query, service_key):
         try:
             root = ET.fromstring(response.content)
         except ET.ParseError:
+            status_code = getattr(response, "status_code", None)
             _log_error(http_status=response.status_code, service_key=normalized_key,
-                       error_type=type(error).__name__)
-            if response.status_code in {401, 403}:
+                       search_query=query, error_type=type(error).__name__,
+                       error_detail="non_xml_http_response")
+            if status_code in {401, 403}:
                 raise HospitalDirectoryError(ERROR_MESSAGES["20"]) from error
-            raise
+            if status_code == 429:
+                raise HospitalDirectoryError(ERROR_MESSAGES["22"]) from error
+            raise HospitalDirectoryError(
+                f"병원정보서비스가 HTTP {status_code} 응답으로 요청을 거부했습니다. "
+                "제공기관 상태와 Streamlit Cloud 로그의 같은 시각 기록을 확인합니다."
+            ) from error
         message = _service_error(root, service_key=normalized_key, http_status=response.status_code)
         raise HospitalDirectoryError(message or ERROR_MESSAGES["04"]) from error
 
