@@ -1,92 +1,166 @@
-"""건강보험심사평가원 병원정보서비스 검색 결과 처리입니다."""
+"""건강보험심사평가원 병원정보서비스 검색 결과 처리와 진단 로그입니다."""
 
+import json
+import logging
+import re
 import xml.etree.ElementTree as ET
-from urllib.parse import unquote
+from datetime import datetime, timezone
+from urllib.parse import quote, unquote, urlsplit
 
 SEARCH_URL = "https://apis.data.go.kr/B551182/hospInfoServicev2/getHospBasisList"
+LOGGER = logging.getLogger("hospital_directory")
 
 
 class HospitalDirectoryError(ValueError):
     """HIRA가 반환한 인증·요청 오류를 안전한 안내문으로 전달합니다."""
 
 
+ERROR_MESSAGES = {
+    "01": "공공데이터포털 연계 서버에서 내부 오류가 발생했습니다. 잠시 뒤 다시 검색하고, 반복되면 활용지원센터에 문의합니다.",
+    "02": "병원정보서비스 데이터베이스 처리 중 오류가 발생했습니다. 잠시 뒤 다시 검색합니다.",
+    "04": "병원정보서비스가 요청 방식이나 연계 응답을 처리하지 못했습니다. 서비스 상태를 확인합니다.",
+    "05": "병원정보서비스 또는 연계 서버 응답 시간이 초과되었습니다. 잠시 뒤 다시 검색합니다.",
+    "10": "검색 요청값이나 형식이 올바르지 않습니다. 병원 이름과 요청 파라미터를 확인합니다.",
+    "11": "병원정보서비스 요청에 필수 항목이 없습니다. 앱의 요청 설정을 확인합니다.",
+    "12": "요청한 병원정보서비스 주소가 없거나 폐기되었습니다. 앱의 API 주소와 배포 버전을 확인합니다.",
+    "20": "병원정보서비스 이용 권한 또는 인증키 전달을 확인할 수 없습니다. 활용신청 승인 상태와 HIRA_SERVICE_KEY 설정을 확인합니다.",
+    "21": "인증키를 일시적으로 사용할 수 없습니다. 공공데이터포털의 키 상태를 확인한 뒤 잠시 후 다시 검색합니다.",
+    "22": "병원정보서비스의 일일 호출 한도를 초과했습니다. 한도 초기화 후 다시 검색하거나 트래픽을 확인합니다.",
+    "23": "짧은 시간 내 호출 한도를 초과했습니다. 잠시 뒤 다시 검색합니다.",
+    "29": "현재 서버 IP의 접근이 차단되었습니다. 공공데이터포털 활용지원센터에 서버 IP 확인을 요청합니다.",
+    "30": "인증키가 해당 서비스에 등록되지 않았습니다. Streamlit Secrets의 HIRA_SERVICE_KEY와 활용신청 상태를 확인합니다. URL 인코딩된 키는 자동 처리합니다.",
+    "31": "인증키 사용 기한이 만료되었습니다. 공공데이터포털에서 해당 서비스의 이용 기간을 확인합니다.",
+    "32": "현재 서버 IP가 서비스에 등록되지 않았습니다. 공공데이터포털 활용지원센터에 IP 등록 여부를 확인합니다.",
+    "33": "서비스가 서명되지 않은 요청으로 판단했습니다. 앱의 인증 설정과 API 명세를 확인합니다.",
+    "99": "공공데이터포털 또는 병원정보서비스에서 원인을 특정하지 못한 오류가 발생했습니다. 진단 로그의 시간과 오류 코드를 확인합니다.",
+}
+
+AUTH_ERROR_CODES = {
+    "SERVICE_ACCESS_DENIED_ERROR": "20",
+    "SERVICE_KEY_IS_NULL": "20",
+    "PERMISSION_DENIED": "20",
+    "TEMPORARILY_DISABLE_THE_SERVICEKEY_ERROR": "21",
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR": "22",
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS_ERROR": "23",
+    "BLACKLIST_IP_ACCESS_ERROR": "29",
+    "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": "30",
+    "DEADLINE_HAS_EXPIRED_ERROR": "31",
+    "UNREGISTERED_IP_ERROR": "32",
+    "UNSIGNED_CALL_ERROR": "33",
+}
+
 AUTH_ERROR_MESSAGES = {
-    "SERVICE_ACCESS_DENIED_ERROR": (
-        "병원정보서비스 이용 권한이 확인되지 않았습니다. 공공데이터포털에서 "
-        "‘건강보험심사평가원_병원정보서비스’ 활용신청 승인 및 이용 상태를 확인합니다."
-    ),
-    "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": (
-        "이 인증키가 병원정보서비스에 등록되지 않았습니다. Streamlit Secrets의 "
-        "HIRA_SERVICE_KEY 값과 해당 API의 활용신청 상태를 확인합니다. "
-        "URL 인코딩된 키는 자동으로 처리합니다."
-    ),
-    "SERVICE_KEY_IS_NULL": (
-        "병원정보서비스 요청에 HIRA_SERVICE_KEY가 전달되지 않았습니다. "
-        "Streamlit Secrets에서 이름과 값이 저장되었는지 확인합니다."
-    ),
-    "PERMISSION_DENIED": (
-        "병원정보서비스 이용 권한이 확인되지 않았습니다. 활용신청 승인 및 이용 상태를 확인합니다."
-    ),
-    "DEADLINE_HAS_EXPIRED_ERROR": (
-        "병원정보서비스 인증키의 이용 기한이 만료되었습니다. 공공데이터포털에서 "
-        "이용 기간과 갱신 가능 여부를 확인합니다."
-    ),
-    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR": (
-        "병원정보서비스의 일일 호출 한도를 초과했습니다. 한도가 초기화된 뒤 다시 검색합니다."
-    ),
-    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS_ERROR": (
-        "병원정보서비스의 짧은 시간 호출 한도를 초과했습니다. 잠시 뒤 다시 검색합니다."
-    ),
-    "BLACKLIST_IP_ACCESS_ERROR": (
-        "병원정보서비스가 현재 서버의 접근을 차단했습니다. 공공데이터포털 활용지원센터에 문의합니다."
-    ),
+    "SERVICE_ACCESS_DENIED_ERROR": ERROR_MESSAGES["20"],
+    "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": ERROR_MESSAGES["30"],
+    "SERVICE_KEY_IS_NULL": "병원정보서비스 요청에 HIRA_SERVICE_KEY가 전달되지 않았습니다. Streamlit Secrets에서 이름과 값이 저장되었는지 확인합니다.",
+    "PERMISSION_DENIED": "병원정보서비스 이용 권한이 확인되지 않았습니다. 활용신청 승인 및 이용 상태를 확인합니다.",
+    "DEADLINE_HAS_EXPIRED_ERROR": ERROR_MESSAGES["31"],
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR": ERROR_MESSAGES["22"],
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS_ERROR": ERROR_MESSAGES["23"],
+    "BLACKLIST_IP_ACCESS_ERROR": ERROR_MESSAGES["29"],
+    "TEMPORARILY_DISABLE_THE_SERVICEKEY_ERROR": ERROR_MESSAGES["21"],
+    "UNREGISTERED_IP_ERROR": ERROR_MESSAGES["32"],
+    "UNSIGNED_CALL_ERROR": ERROR_MESSAGES["33"],
+}
+
+RESULT_MESSAGE_CODES = {
+    "APPLICATION_ERROR": "01",
+    "DB_ERROR": "02",
+    "HTTP_ERROR": "04",
+    "SERVICETIMEOUT_ERROR": "05",
+    "INVALID_REQUEST_PARAMETER_ERROR": "10",
+    "NO_MANDATORY_REQUEST_PARAMETERS_ERROR": "11",
+    "NO_OPENAPI_SERVICE_ERROR": "12",
+    **AUTH_ERROR_CODES,
+    "UNKNOWN_ERROR": "99",
 }
 
 
-def _service_error(root):
+def _clean_provider_message(message, service_key=None, search_query=None):
+    """공급자 메시지에서 키와 URL 쿼리를 제거하고 로그 길이를 제한합니다."""
+    message = (message or "").strip()
+    sensitive_values = set()
+    if service_key:
+        value = service_key.strip()
+        sensitive_values.add(value)
+        for _ in range(2):
+            value = unquote(value)
+            sensitive_values.add(value)
+    if search_query:
+        value = search_query.strip()
+        sensitive_values.update({value, quote(value), quote(value, safe="")})
+    for candidate in sorted(sensitive_values, key=len, reverse=True):
+        if candidate:
+            message = message.replace(candidate, "[민감정보]")
+    message = re.sub(r"https?://\S+", "[요청주소 생략]", message)
+    message = re.sub(r"(?i)(servicekey|api_key|key)\s*[=:]\s*[^\s,;&]+", r"\1=[값 생략]", message)
+    return message[:400]
+
+
+def _log_error(*, result_code="", auth_code="", reason_code="", http_status=None,
+               provider_message="", service_key=None, search_query=None, error_type=""):
+    """운영 로그에는 진단 메타데이터만 남기고 검색어·응답 원문·키는 기록하지 않습니다."""
+    record = {
+        "event": "hira_hospital_search_error",
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "endpoint": urlsplit(SEARCH_URL).path,
+        "http_status": http_status,
+        "result_code": str(result_code or "")[:40],
+        "auth_code": str(auth_code or "")[:80],
+        "reason_code": str(reason_code or "")[:40],
+        "provider_message": _clean_provider_message(provider_message, service_key, search_query),
+        "error_type": str(error_type or "")[:100],
+    }
+    LOGGER.error("HIRA_API_ERROR %s", json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+
+
+def _service_error(root, *, service_key=None, search_query=None, http_status=None):
     auth_code = (root.findtext(".//returnAuthMsg") or "").strip()
     reason_code = (root.findtext(".//returnReasonCode") or "").strip()
     result_code = (root.findtext(".//header/resultCode") or "").strip()
+    result_message = (root.findtext(".//header/resultMsg") or "").strip()
+    if not result_code:
+        result_code = (root.findtext(".//cmmMsgHeader/errMsg") or "").strip()
+    if not result_message:
+        result_message = (root.findtext(".//cmmMsgHeader/returnAuthMsg") or "").strip()
 
-    if auth_code:
-        message = AUTH_ERROR_MESSAGES.get(auth_code)
-        if message:
-            return message
-        return (
-            f"병원정보서비스 인증 오류({auth_code})입니다. "
-            "해당 API의 활용신청 상태와 인증키 설정을 확인합니다."
-        )
+    normalized_auth = auth_code.upper()
+    normalized_result = result_code.upper()
+    normalized_message = result_message.upper()
+    if normalized_result not in RESULT_MESSAGE_CODES and normalized_message in RESULT_MESSAGE_CODES:
+        normalized_result = normalized_message
+    auth_symbol = normalized_auth if normalized_auth in AUTH_ERROR_CODES else ""
+    result_symbol = normalized_result if normalized_result in AUTH_ERROR_CODES else ""
+    if auth_symbol or result_symbol:
+        error_symbol = auth_symbol or result_symbol
+        code = AUTH_ERROR_CODES[error_symbol]
+        message = AUTH_ERROR_MESSAGES.get(error_symbol) or ERROR_MESSAGES[code]
+    elif normalized_auth:
+        code = reason_code if reason_code in ERROR_MESSAGES else ""
+        message = ERROR_MESSAGES.get(code) or f"병원정보서비스 인증 오류({normalized_auth})입니다. 활용신청 상태와 인증 설정을 확인합니다."
+    elif normalized_result in {"00", "0", "NORMAL_CODE", ""}:
+        if http_status is None or http_status < 400:
+            return None
+        code = "04"
+        message = ERROR_MESSAGES[code]
+    else:
+        code = RESULT_MESSAGE_CODES.get(normalized_result, normalized_result if normalized_result.isdigit() else "99")
+        if code == "03":  # 정상적인 검색 결과 없음
+            return None
+        message = ERROR_MESSAGES.get(code)
+        if message is None:
+            message = f"병원정보서비스가 요청을 처리하지 못했습니다 (응답 코드 {result_code}). 공공데이터포털 제공기관 오류 코드와 진단 로그를 확인합니다."
 
-    if result_code in {"00", "0", ""}:
-        return None
-    if reason_code == "20" or result_code == "20":
-        return AUTH_ERROR_MESSAGES["SERVICE_ACCESS_DENIED_ERROR"]
-    if reason_code == "30" or result_code == "30":
-        return AUTH_ERROR_MESSAGES["SERVICE_KEY_IS_NOT_REGISTERED_ERROR"]
-    if reason_code == "31" or result_code == "31":
-        return AUTH_ERROR_MESSAGES["DEADLINE_HAS_EXPIRED_ERROR"]
-    if result_code in {"22", "23", "29"}:
-        code_map = {
-            "22": "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR",
-            "23": "LIMITED_NUMBER_OF_SERVICE_REQUESTS_PER_SECOND_EXCEEDS_ERROR",
-            "29": "BLACKLIST_IP_ACCESS_ERROR",
-        }
-        return AUTH_ERROR_MESSAGES[code_map[result_code]]
-
-    if result_code == "10":
-        return "병원정보서비스가 검색 요청값을 거부했습니다. 병원 이름과 요청 파라미터를 확인합니다."
-    if result_code == "12":
-        return "병원정보서비스의 요청 주소를 찾지 못했습니다. 배포된 앱이 최신 코드인지 확인합니다."
-    if result_code == "05":
-        return "병원정보서비스 연결이 지연되었습니다. 잠시 뒤 다시 검색합니다."
-    if result_code == "01":
-        return "병원정보서비스 내부 오류가 발생했습니다. 잠시 뒤 다시 검색합니다."
-    if result_code:
-        return (
-            f"병원정보서비스가 요청을 처리하지 못했습니다 (응답 코드 {result_code}). "
-            "공공데이터포털의 오류 코드와 활용신청 상태를 확인합니다."
-        )
-    return "병원정보서비스가 검색 요청을 처리하지 못했습니다. 요청 조건을 확인합니다."
+    _log_error(
+        result_code=result_code or code,
+        auth_code=auth_code,
+        reason_code=reason_code,
+        http_status=http_status,
+        provider_message=result_message,
+        service_key=service_key,
+        search_query=search_query,
+    )
+    return message
 
 
 def search_hospitals(query, service_key):
@@ -115,35 +189,41 @@ def search_hospitals(query, service_key):
             },
             timeout=15,
         )
+    except requests.RequestException as error:
+        _log_error(service_key=normalized_key, error_type=type(error).__name__)
+        raise
+
+    try:
         response.raise_for_status()
     except requests.HTTPError as error:
-        response = error.response
-        if response is not None:
-            try:
-                root = ET.fromstring(response.content)
-                message = _service_error(root)
-            except ET.ParseError:
-                message = None
-            if message:
-                raise HospitalDirectoryError(message) from error
-        if response is not None and response.status_code in {401, 403}:
-            raise HospitalDirectoryError(
-                "병원정보서비스가 요청을 거부했습니다. 활용신청 승인 상태와 Streamlit Secrets를 확인합니다."
-            ) from error
-        raise
-    return parse_hospital_results(response.content)
+        try:
+            root = ET.fromstring(response.content)
+        except ET.ParseError:
+            _log_error(http_status=response.status_code, service_key=normalized_key,
+                       error_type=type(error).__name__)
+            if response.status_code in {401, 403}:
+                raise HospitalDirectoryError(ERROR_MESSAGES["20"]) from error
+            raise
+        message = _service_error(root, service_key=normalized_key, http_status=response.status_code)
+        raise HospitalDirectoryError(message or ERROR_MESSAGES["04"]) from error
+
+    return parse_hospital_results(response.content, service_key=normalized_key,
+                                  search_query=query, http_status=getattr(response, "status_code", 200))
 
 
-def parse_hospital_results(xml_content):
+def parse_hospital_results(xml_content, *, service_key=None, search_query=None, http_status=None):
     """HIRA 병원정보서비스 XML에서 선택용 기관 ID, 이름, 공개 주소를 추립니다."""
     try:
         root = ET.fromstring(xml_content)
     except ET.ParseError as error:
+        _log_error(service_key=service_key, http_status=http_status,
+                   error_type=type(error).__name__)
         raise HospitalDirectoryError(
             "병의원 검색 응답을 XML로 읽지 못했습니다. HIRA 응답 형식과 서비스 상태를 확인합니다."
         ) from error
 
-    message = _service_error(root)
+    message = _service_error(root, service_key=service_key, search_query=search_query,
+                             http_status=http_status)
     if message:
         raise HospitalDirectoryError(message)
 
